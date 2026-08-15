@@ -1,0 +1,496 @@
+# Micro-Frontend Architecture Guide
+
+This project uses the latest React-era micro-frontend pattern with Vite + Module Federation. The goal is to keep each app independently deployable while sharing only the minimum runtime dependencies.
+
+This document is based on the actual configuration in this workspace and the official Module Federation Vite guide: https://github.com/module-federation/vite/blob/main/README.md
+
+---
+
+## 1) Latest React Micro-Frontend Approach (Current setup in this repo)
+
+This repo is using a modern runtime composition pattern:
+
+- Host app loads remote apps at runtime
+- Each remote exposes a specific module, such as `./ProductList` or `./Cart`
+- Shared dependencies like `react`, `react-dom` are singletons to avoid duplicate React instances
+- The shell app keeps stable ports and fixed URLs so remotes can resolve reliably
+
+### 1.1 Current project structure
+
+- `host/` → shell/host app
+- `products/` → remote app exposing product UI
+- `cart/` → remote app exposing cart UI
+- `shared/` → shared contracts and utility values
+
+### 1.2 Host app config
+
+File: `host/vite.config.ts`
+
+```ts
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { federation } from "@module-federation/vite";
+
+export default defineConfig({
+  plugins: [
+    federation({
+      name: "host",
+      remotes: {
+        products: {
+          type: "module",
+          name: "products",
+          entry: "http://localhost:3001/remoteEntry.js",
+          entryGlobalName: "products",
+          shareScope: "default",
+        },
+        cart: {
+          type: "module",
+          name: "cart",
+          entry: "http://localhost:3002/remoteEntry.js",
+          entryGlobalName: "cart",
+          shareScope: "default",
+        },
+      },
+      shared: {
+        react: {
+          singleton: true,
+          requiredVersion: "^19.2.8",
+        },
+        "react/": {
+          singleton: true,
+        },
+        "react-dom": {
+          singleton: true,
+          requiredVersion: "^19.2.8",
+        },
+      },
+      dts: false,
+    }),
+    react(),
+  ],
+
+  server: {
+    port: 3000,
+    strictPort: true,
+    origin: "http://localhost:3000",
+  },
+
+  build: {
+    target: "chrome89",
+  },
+});
+```
+
+### 1.3 Remote app config (products)
+
+File: `products/vite.config.ts`
+
+```ts
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { federation } from "@module-federation/vite";
+
+export default defineConfig({
+  plugins: [
+    federation({
+      name: "products",
+      filename: "remoteEntry.js",
+      exposes: {
+        "./ProductList": "./src/App.tsx",
+      },
+      shared: {
+        react: {
+          singleton: true,
+          requiredVersion: "^19.2.8",
+        },
+        "react/": {
+          singleton: true,
+        },
+        "react-dom": {
+          singleton: true,
+          requiredVersion: "^19.2.8",
+        },
+      },
+      dts: false,
+    }),
+    react(),
+  ],
+
+  base: "http://localhost:3001/",
+
+  server: {
+    port: 3001,
+    strictPort: true,
+    origin: "http://localhost:3001",
+  },
+
+  build: {
+    target: "chrome89",
+  },
+});
+```
+
+### 1.4 Remote app config (cart)
+
+File: `cart/vite.config.ts`
+
+```ts
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { federation } from "@module-federation/vite";
+
+export default defineConfig({
+  plugins: [
+    federation({
+      name: "cart",
+      filename: "remoteEntry.js",
+      exposes: {
+        "./Cart": "./src/App.tsx",
+      },
+      shared: {
+        react: {
+          singleton: true,
+          requiredVersion: "^19.2.8",
+        },
+        "react/": {
+          singleton: true,
+        },
+        "react-dom": {
+          singleton: true,
+          requiredVersion: "^19.2.8",
+        },
+      },
+      dts: false,
+    }),
+    react(),
+  ],
+
+  base: "http://localhost:3002/",
+
+  server: {
+    port: 3002,
+    strictPort: true,
+    origin: "http://localhost:3002",
+  },
+
+  build: {
+    target: "chrome89",
+  },
+});
+```
+
+### 1.5 Property-by-property use case
+
+| Property | Used in | Purpose | Why it matters |
+|---|---|---|---|
+| `name` | host + remote | Unique application identity | Helps the runtime know which federated app is which |
+| `filename` | remote apps | Name of generated entry file | Usually `remoteEntry.js`, which the host fetches |
+| `exposes` | remote apps | Public modules exported by the remote | Exposes only what the shell should use, such as `./ProductList` |
+| `remotes` | host app | Declares remote apps to consume | Tells the host where to look for each remote entry |
+| `type` | host remotes | Remote loading type | `module` is preferred for modern Vite/ESM setups |
+| `entry` | host remotes | URL to the remote entry | This is the actual runtime location of the remote bundle |
+| `entryGlobalName` | host remotes | Global object generated by remote | Needed for certain remote loading strategies |
+| `shareScope` | host remotes | Shared scope bucket | Keeps shared dependencies in the same runtime scope |
+| `shared` | host + remote | Common dependencies to share | Avoids duplicate React or other libraries |
+| `singleton: true` | shared deps | Ensure only one instance is used | Prevents React double hydration/duplicate version issues |
+| `requiredVersion` | shared deps | Expected version range | Helps match versions across shell and remotes |
+| `base` | remote apps | Public base URL for assets | Important when assets are served from a fixed remote domain/port |
+| `server.port` | all apps | Stable runtime port | Remotes rely on known ports |
+| `strictPort` | all apps | Fail if port is unavailable | Prevents silent port shifts during local development |
+| `origin` | all apps | App origin for dev server | Useful for runtime calls and module origin resolution |
+| `build.target` | all apps | Browser compatibility target | Keeps output compatible with the target browsers |
+| `dts: false` | this repo | Turn off type generation | Speeds up builds for this demo setup |
+
+### 1.6 Why `shared` is the most important part
+
+The `shared` block is the real micro-frontend safety net.
+
+```ts
+shared: {
+  react: {
+    singleton: true,
+    requiredVersion: "^19.2.8",
+  },
+  "react-dom": {
+    singleton: true,
+    requiredVersion: "^19.2.8",
+  },
+}
+```
+
+This matters because if every remote brings its own React, the app can break with:
+
+- multiple React versions in the browser
+- context mismatch
+- hooks issues across boundaries
+- duplicate state providers
+
+The modern pattern is: share only the runtime dependencies that must be consistent across apps.
+
+### 1.7 Shared contract pattern
+
+This project also uses a shared package:
+
+File: `shared/src/index.ts`
+
+```ts
+export const CART_ADD_EVENT = "microshop:cart:add";
+export const CART_STORAGE_KEY = "microshop-cart";
+```
+
+That is important because micro-frontends often need:
+
+- event names
+- shared types
+- storage keys
+- contract interfaces
+- domain metadata
+
+This is a better pattern than each app guessing the same event or schema.
+
+### 1.8 Why `build.target: "chrome89"` matters
+
+The `build.target` setting in Vite tells the bundler what browser compatibility level to target for the output code.
+
+```ts
+build: {
+  target: "chrome89",
+}
+```
+
+This is not specific to micro-frontends, but it is important in federated systems.
+
+**What it does:**
+
+- tells Vite and Rollup what JavaScript syntax to emit
+- older syntax is transformed to be compatible with Chrome 89
+- newer syntax that Chrome 89 doesn't support is polyfilled or avoided
+
+**Why it matters in micro-frontends:**
+
+- host and remote apps build separately
+- they all need to understand each other's code
+- a mismatch in target browsers can cause runtime errors
+- setting a stable target keeps all apps compatible
+
+**Examples of what changes with `target: "chrome89"`:**
+
+- newer optional chaining (?.) is fine
+- async/await is fine
+- spread operator is fine
+- but very new features might be transformed
+
+**Why not set it lower?**
+
+- older targets produce larger bundles (more transforms needed)
+- more polyfills needed for older features
+- slower performance
+
+**Why not set it higher?**
+
+- you lose compatibility with older browsers
+- host and remote might have different targets and conflict
+
+**Best practice:**
+
+Use the same `build.target` across all apps in a federated system (host + all remotes). This ensures they all output compatible code and understand each other's modules at runtime.
+
+In this repo, all three apps (host, products, cart) use `build.target: "chrome89"`, which keeps them aligned.
+
+---
+
+## 2) What we used to do before: older monolith / pre-micro-frontend patterns
+
+Before the current runtime-composition approach, teams usually did one or more of the following:
+
+### 2.1 Single large monolithic SPA
+
+- One React app containing everything
+- Large bundle, slower builds, harder ownership
+- A change in one area could affect the whole app
+- Deployment and release coordination were harder
+
+### 2.2 Shared library in a package or NPM workspace
+
+- Reusable components were moved into a shared package
+- This helped reuse code, but it still kept a single runtime bundle for the app
+- It was often just code-sharing, not true independent deployment
+
+### 2.3 Iframes or separate pages
+
+- Product pages or cart pages were isolated inside frames
+- Good for isolation, but poor for UX and cross-app state
+- Hard to share navigation, routes, and user context
+
+### 2.4 Full monorepo with one build pipeline
+
+- All apps lived in a single repo but still built together
+- Independent deployment was not really independent
+- Teams still had coupling through common build and routing layers
+
+### 2.5 Why the current approach is better
+
+The current Vite Module Federation approach gives us:
+
+- independent builds for each app
+- independent deployability
+- runtime composition
+- less duplicated dependency loading
+- a cleaner team ownership model
+
+This is the modern React micro-frontend approach: not “copy-paste code,” but “compile separately, share at runtime.”
+
+---
+
+## 3) Latest Next.js Micro-Frontend Setup
+
+For Next.js, the latest pattern is still micro-frontends, but the approach changes slightly because Next.js has its own server + app router + webpack pipeline.
+
+The official Vite README also shows that Module Federation is framework-agnostic and works with multiple ecosystems, including Next.js examples.
+
+### 3.1 Recommended Next.js pattern
+
+Use:
+
+- one Next.js host shell
+- one or more remote apps
+- runtime-loaded modules for the UI
+- shared runtime dependencies
+- route-level composition instead of tightly coupling everything in one codebase
+
+### 3.2 Example host `next.config.mjs`
+
+```js
+const { NextFederationPlugin } = require("@module-federation/nextjs-mf");
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  webpack: (config, { isServer }) => {
+    config.plugins.push(
+      new NextFederationPlugin({
+        name: "host",
+        remotes: {
+          products: "products@http://localhost:3001/remoteEntry.js",
+          cart: "cart@http://localhost:3002/remoteEntry.js",
+        },
+        filename: "remoteEntry.js",
+        exposes: {
+          // host can expose some modules too if needed
+        },
+        shared: {
+          react: {
+            singleton: true,
+            requiredVersion: require("./package.json").dependencies.react,
+          },
+          "react-dom": {
+            singleton: true,
+            requiredVersion: require("./package.json").dependencies["react-dom"],
+          },
+        },
+      })
+    );
+
+    return config;
+  },
+};
+
+module.exports = nextConfig;
+```
+
+### 3.3 Example remote `next.config.mjs`
+
+```js
+const { NextFederationPlugin } = require("@module-federation/nextjs-mf");
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  webpack: (config, { isServer }) => {
+    config.plugins.push(
+      new NextFederationPlugin({
+        name: "products",
+        filename: "remoteEntry.js",
+        exposes: {
+          "./ProductList": "./src/features/products/ProductList.tsx",
+        },
+        shared: {
+          react: {
+            singleton: true,
+            requiredVersion: require("./package.json").dependencies.react,
+          },
+          "react-dom": {
+            singleton: true,
+            requiredVersion: require("./package.json").dependencies["react-dom"],
+          },
+        },
+      })
+    );
+
+    return config;
+  },
+};
+
+module.exports = nextConfig;
+```
+
+### 3.4 How the Next.js host loads a remote
+
+```tsx
+import dynamic from "next/dynamic";
+
+const ProductList = dynamic(
+  () => import("products/ProductList"),
+  { ssr: false }
+);
+
+export default function Page() {
+  return <ProductList />;
+}
+```
+
+### 3.5 Key differences from Vite-based MF
+
+| Area | Vite + Module Federation | Next.js + MF |
+|---|---|---|
+| Runtime | Vite dev server | Next.js webpack runtime |
+| Remote entry | `remoteEntry.js` | `remoteEntry.js` |
+| Runtime loading | `import("remote/module")` | `dynamic(() => import("remote/module"))` |
+| Shell app | Vite app | Next.js app |
+| Best use | frontend-only micro-frontends | app shell + route-level composition |
+
+### 3.6 Current practical guidance
+
+For the latest real-world setup:
+
+- use React 19 + Vite + Module Federation for fast frontend micro-frontends
+- use Next.js host + remote strategy when SSR, app router, and server-side route control matter
+- keep `shared` small and specific
+- expose only public modules
+- keep event contracts and shared types in a shared package
+- avoid loading huge full app shells into each remote
+
+---
+
+## Summary
+
+The current repo is already aligned with the modern React micro-frontend model:
+
+- each app is independently built
+- runtime composition is done through Module Federation
+- `shared` manages React singleton behavior
+- `exposes` and `remotes` define the boundary between apps
+
+The older pattern was mostly a monolith or a shared-library model.
+The latest approach is composition at runtime with clear boundaries and controlled dependency sharing.
+
+For Next.js, the same architecture is applied in a framework-aware way using `@module-federation/nextjs-mf` and route-level remote loading.
+
+---
+
+## Recommended next step
+
+If you want the next step, we can add:
+
+1. a host app example using dynamic remote loading in React
+2. a route-based architecture diagram
+3. a production deployment pattern with Nginx/CDN
+4. a real Next.js micro-frontend folder structure for this repo
